@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Заводской район — карта</title>
+<style>
+/* ====== Основные настройки ====== */
+:root {
+  /* Высота полосы карты. Картинка 8000x4300 подгоняется по высоте, ширина считается сама. */
+  --map-h: min(78vh, 720px);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #1d1d1f;
+  background: #f4f2ee;
+}
+
+/* ====== Шапка ====== */
+.site-header { padding: 20px 24px 14px; }
+.site-header h1 { margin: 0 0 6px; font-size: 28px; }
+.site-header p { margin: 0; color: #666; font-size: 15px; }
+
+/* ====== Панель редактора (только ?edit=1) ====== */
+.editbar {
+  display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+  padding: 10px 24px; background: #fff3cd; font-size: 14px;
+}
+.editbar button {
+  padding: 8px 16px; border: 0; border-radius: 8px;
+  background: #1d1d1f; color: #fff; font: inherit; cursor: pointer;
+}
+
+/* ====== Полоса карты ====== */
+.map-wrap { position: relative; }
+
+.map-viewport {
+  display: flex;
+  height: var(--map-h);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  background: #ddd;
+}
+.map-viewport::-webkit-scrollbar { display: none; }
+.map-viewport.grabbing { cursor: grabbing; }
+
+.map-stage { position: relative; flex: none; height: var(--map-h); }
+.map-stage img {
+  display: block;
+  height: var(--map-h);
+  width: auto;
+  max-width: none;
+  pointer-events: none;
+}
+
+/* Заглушка, пока нет images/map.jpg. Пропорции вашей карты 8000x4300. */
+.map-stage.no-map {
+  aspect-ratio: 8000 / 4300;
+  background: repeating-linear-gradient(45deg, #cfd8dc 0 40px, #b0bec5 40px 80px);
+}
+.map-stage.no-map img { display: none; }
+
+/* ====== Красные точки ====== */
+.point {
+  position: absolute; z-index: 2;
+  width: 13px; height: 13px; padding: 0;
+  border: 2px solid #fff; border-radius: 50%;
+  background: #e02020;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .55);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  transition: transform .15s, background .15s;
+}
+.point::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; }
+.point:hover, .point.active { background: #ff5a36; transform: translate(-50%, -50%) scale(1.4); }
+.edit .point { cursor: move; touch-action: none; }
+
+/* ====== Стрелки прокрутки ====== */
+.arrow {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+  width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: rgba(255, 255, 255, .92);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .28);
+  font-size: 28px; line-height: 1; cursor: pointer;
+}
+.arrow-left { left: 12px; }
+.arrow-right { right: 12px; }
+
+/* ====== Блок с описанием ====== */
+.card {
+  position: absolute; top: 16px; right: 16px; z-index: 5;
+  width: 340px; max-height: calc(100% - 32px); overflow: auto;
+  background: #fff; border-radius: 14px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .32);
+}
+.card-close {
+  position: absolute; top: 8px; right: 8px; z-index: 1;
+  width: 36px; height: 36px; border: 0; border-radius: 50%;
+  background: rgba(255, 255, 255, .92); font-size: 22px; line-height: 1; cursor: pointer;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .18);
+}
+#view-img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+#view-title { margin: 16px 16px 8px; font-size: 20px; line-height: 1.25; }
+#view-text { margin: 0 16px 20px; line-height: 1.55; white-space: pre-line; }
+
+#form { display: grid; gap: 12px; padding: 52px 16px 16px; }
+#form label { display: grid; gap: 5px; font-size: 13px; color: #555; }
+#form input, #form textarea {
+  width: 100%; padding: 9px; font: inherit; color: #1d1d1f;
+  border: 1px solid #ccc; border-radius: 8px;
+}
+#f-delete {
+  padding: 10px; border: 0; border-radius: 8px;
+  background: #fde8e8; color: #b00020; font: inherit; cursor: pointer;
+}
+.hint { font-size: 12px; color: #888; margin: 0; }
+
+/* ====== Сообщение об ошибке загрузки точек ====== */
+.loaderr {
+  display: grid; gap: 6px;
+  padding: 14px 24px;
+  background: #fde8e8; color: #7a0016; font-size: 14px;
+}
+.loaderr strong { font-size: 15px; }
+
+/* ====== Подвал ====== */
+.site-footer { padding: 26px 24px; background: #1d1d1f; color: #b5b5b5; font-size: 14px; }
+.site-footer p { margin: 0 0 6px; }
+.site-footer a { color: #e8e8e8; }
+
+/* ====== Телефон ====== */
+@media (max-width: 700px) {
+  :root { --map-h: 62vh; }
+  .site-header h1 { font-size: 22px; }
+  .site-header p { font-size: 14px; }
+  .card {
+    position: fixed; top: auto; left: 0; right: 0; bottom: 0;
+    width: auto; max-height: 72vh; border-radius: 14px 14px 0 0;
+  }
+  .arrow { width: 38px; height: 38px; font-size: 24px; }
+}
+
+/* Широкий экран: карта выше */
+@media (min-width: 1400px) {
+  :root { --map-h: min(80vh, 900px); }
+}
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <h1>Заводской район</h1>
+  <p>Новокузнецк. Тяните карту влево и вправо, нажмите на красную точку, чтобы узнать о месте.</p>
+</header>
+
+<div id="editbar" class="editbar" hidden>
+  <span>Режим редактора: двойной клик по карте — новая точка. Точки можно перетаскивать, клик по точке открывает форму.</span>
+  <button id="download" type="button">Скачать обновлённый points.json</button>
+</div>
+
+<main class="map-wrap">
+  <div id="viewport" class="map-viewport">
+    <div id="stage" class="map-stage">
+      <img id="map" src="images/map.jpg" alt="Изометрическая карта Заводского района Новокузнецка"
+           draggable="false" decoding="async">
+    </div>
+  </div>
+
+  <button id="left" class="arrow arrow-left" type="button" aria-label="Прокрутить влево">‹</button>
+  <button id="right" class="arrow arrow-right" type="button" aria-label="Прокрутить вправо">›</button>
+
+  <aside id="card" class="card" hidden>
+    <button id="card-close" class="card-close" type="button" aria-label="Закрыть">×</button>
+
+    <div id="view">
+      <img id="view-img" alt="">
+      <h2 id="view-title"></h2>
+      <p id="view-text"></p>
+    </div>
+
+    <form id="form" hidden onsubmit="return false">
+      <label>Название
+        <input id="f-title" type="text">
+      </label>
+      <label>Текст
+        <textarea id="f-text" rows="6"></textarea>
+      </label>
+      <label>Фотография: путь из папки images
+        <input id="f-image" type="text" placeholder="images/moy-dom.jpg">
+      </label>
+      <label>или выберите файл, чтобы подставить имя
+        <input id="f-file" type="file" accept="image/*">
+      </label>
+      <p class="hint">Сам файл нужно заранее загрузить в папку images на GitHub.</p>
+      <button id="f-delete" type="button">Удалить точку</button>
+    </form>
+  </aside>
+
+  <div id="loaderr" class="loaderr" hidden>
+    <strong>Не удалось загрузить points.json</strong>
+    <span>Файл должен лежать рядом с index.html. Если вы открыли страницу двойным щелчком с компьютера,
+    откройте адрес сайта на github.io.</span>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <p>© 2026 Заводской район · Новокузнецк</p>
+  <p>Картографические данные © участники OpenStreetMap</p>
+</footer>
+
+<script src="script.js"></script>
+</body>
+</html>

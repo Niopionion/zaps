@@ -1,30 +1,139 @@
-/* Логика карты: загрузка точек из points.json, прокрутка, блок с описанием, режим редактора. */
+/* Карта в рамке: масштаб, перемещение с ограничением по краям, точки, блок с описанием, режим редактора. */
 (function () {
   'use strict';
 
   var EDIT = new URLSearchParams(location.search).get('edit') === '1';
   var $ = function (id) { return document.getElementById(id); };
 
-  var viewport = $('viewport');
-  var stage = $('stage');
-  var mapImg = $('map');
-  var card = $('card');
+  var MAP_W = 8000, MAP_H = 4300;   /* размер вашей картинки */
+  var MAX_SCALE = 1.5;              /* предел приближения (1 = пиксель в пиксель) */
+
+  var frame = $('frame'), stage = $('stage'), mapImg = $('map'), card = $('card');
 
   var POINTS = [];
   var current = null;
   var dirty = false;
   var dragged = false;
 
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+  var scale = 1, minScale = 0.1, tx = 0, ty = 0;
 
-  /* ---------- Заглушка, если картинки карты нет ---------- */
+  /* ---------- Заглушка, если картинки нет ---------- */
   function noMap() { stage.classList.add('no-map'); }
   mapImg.addEventListener('error', noMap);
   if (mapImg.complete && mapImg.naturalWidth === 0) noMap();
+
+  /* ---------- Масштаб и границы ---------- */
+  function limits() {
+    var fw = frame.clientWidth, fh = frame.clientHeight;
+    minScale = Math.max(fw / MAP_W, fh / MAP_H);   /* карта всегда закрывает всю рамку */
+    return { fw: fw, fh: fh };
+  }
+
+  function apply() {
+    var l = limits();
+    if (scale < minScale) scale = minScale;
+    if (scale > Math.max(MAX_SCALE, minScale)) scale = Math.max(MAX_SCALE, minScale);
+    /* край рамки не может уйти за край карты */
+    tx = Math.min(0, Math.max(l.fw - MAP_W * scale, tx));
+    ty = Math.min(0, Math.max(l.fh - MAP_H * scale, ty));
+    stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    stage.style.setProperty('--inv', 1 / scale);
+  }
+
+  function zoomAt(cx, cy, newScale) {
+    limits();
+    newScale = Math.min(Math.max(MAX_SCALE, minScale), Math.max(minScale, newScale));
+    var mx = (cx - tx) / scale, my = (cy - ty) / scale;
+    scale = newScale;
+    tx = cx - mx * scale;
+    ty = cy - my * scale;
+    apply();
+  }
+
+  function frameCenter() { return { x: frame.clientWidth / 2, y: frame.clientHeight / 2 }; }
+
+  function resetView() {
+    limits();
+    scale = minScale;
+    tx = (frame.clientWidth - MAP_W * scale) / 2;
+    ty = 0;
+    apply();
+  }
+
+  window.addEventListener('resize', apply);
+
+  /* Колёсико мыши */
+  frame.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var r = frame.getBoundingClientRect();
+    zoomAt(e.clientX - r.left, e.clientY - r.top, scale * Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+
+  /* Кнопки */
+  $('zoom-in').addEventListener('click', function () { var c = frameCenter(); zoomAt(c.x, c.y, scale * 1.4); });
+  $('zoom-out').addEventListener('click', function () { var c = frameCenter(); zoomAt(c.x, c.y, scale / 1.4); });
+  $('zoom-reset').addEventListener('click', resetView);
+
+  /* ---------- Перемещение мышью и пальцем, щипок на телефоне ---------- */
+  var pointers = {};   /* id -> {x, y} */
+  var startPos = null, lastDist = 0;
+
+  function count() { return Object.keys(pointers).length; }
+  function two() {
+    var ids = Object.keys(pointers), a = pointers[ids[0]], b = pointers[ids[1]];
+    return {
+      cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2,
+      d: Math.hypot(a.x - b.x, a.y - b.y)
+    };
+  }
+
+  frame.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest('.zoom-ctl')) return;
+    if (EDIT && e.target.closest('.point')) return;
+    if (count() === 0) dragged = false;
+    pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    if (count() === 1) startPos = { x: e.clientX, y: e.clientY };
+    if (count() === 2) { dragged = true; lastDist = two().d; }
+  });
+
+  window.addEventListener('pointermove', function (e) {
+    var p = pointers[e.pointerId];
+    if (!p) return;
+
+    if (count() === 2) {
+      var before = two();
+      p.x = e.clientX; p.y = e.clientY;
+      var now = two(), r = frame.getBoundingClientRect();
+      tx += now.cx - before.cx;
+      ty += now.cy - before.cy;
+      if (lastDist > 0) zoomAt(now.cx - r.left, now.cy - r.top, scale * now.d / lastDist);
+      else apply();
+      lastDist = now.d;
+      return;
+    }
+
+    if (!dragged) {
+      if (Math.hypot(e.clientX - startPos.x, e.clientY - startPos.y) < 5) return;
+      dragged = true;
+      frame.classList.add('grabbing');
+    }
+    tx += e.clientX - p.x;
+    ty += e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    apply();
+  });
+
+  function release(e) {
+    delete pointers[e.pointerId];
+    if (count() === 0) frame.classList.remove('grabbing');
+    if (count() === 1) {   /* после щипка продолжаем двигать одним пальцем */
+      var id = Object.keys(pointers)[0];
+      startPos = { x: pointers[id].x, y: pointers[id].y };
+    }
+  }
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
 
   /* ---------- Точки ---------- */
   function render() {
@@ -42,7 +151,7 @@
 
       el.addEventListener('click', function (e) {
         e.stopPropagation();
-        if (el.dataset.moved) { delete el.dataset.moved; return; }
+        if (dragged || el.dataset.moved) { delete el.dataset.moved; return; }
         openCard(p);
       });
 
@@ -52,7 +161,7 @@
   }
 
   function toPercent(e) {
-    var r = stage.getBoundingClientRect();
+    var r = stage.getBoundingClientRect();   /* учитывает текущий масштаб и сдвиг */
     return {
       x: +Math.min(100, Math.max(0, (e.clientX - r.left) / r.width * 100)).toFixed(2),
       y: +Math.min(100, Math.max(0, (e.clientY - r.top) / r.height * 100)).toFixed(2)
@@ -90,77 +199,41 @@
   }
 
   $('card-close').addEventListener('click', closeCard);
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closeCard();
-  });
-  stage.addEventListener('click', function () {
-    if (!dragged) closeCard();
-  });
-
-  /* ---------- Прокрутка карты ---------- */
-  var pan = null;
-
-  viewport.addEventListener('pointerdown', function (e) {
-    dragged = false;
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    if (e.target.closest('.point')) return;
-    pan = { x: e.clientX, left: viewport.scrollLeft };
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeCard(); });
+  frame.addEventListener('click', function (e) {
+    if (dragged || e.target.closest('.zoom-ctl') || e.target.closest('.point')) return;
+    closeCard();
   });
 
-  window.addEventListener('pointermove', function (e) {
-    if (!pan) return;
-    var dx = e.clientX - pan.x;
-    if (Math.abs(dx) > 5) {
-      dragged = true;
-      viewport.classList.add('grabbing');
-    }
-    if (dragged) viewport.scrollLeft = pan.left - dx;
-  });
-
-  window.addEventListener('pointerup', function () {
-    pan = null;
-    viewport.classList.remove('grabbing');
-  });
-
-  function step(dir) {
-    viewport.scrollBy({ left: dir * viewport.clientWidth * 0.6, behavior: 'smooth' });
-  }
-  $('left').addEventListener('click', function () { step(-1); });
-  $('right').addEventListener('click', function () { step(1); });
-
-  /* ---------- Перетаскивание точки в редакторе ---------- */
+  /* ---------- Режим редактора ---------- */
   function enablePointDrag(el, p) {
     var start = null;
-
     el.addEventListener('pointerdown', function (e) {
+      e.stopPropagation();
       start = { x: e.clientX, y: e.clientY };
       el.setPointerCapture(e.pointerId);
     });
-
     el.addEventListener('pointermove', function (e) {
       if (!start) return;
       if (!el.dataset.moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4) return;
       el.dataset.moved = '1';
       var pos = toPercent(e);
-      p.x = pos.x;
-      p.y = pos.y;
+      p.x = pos.x; p.y = pos.y;
       el.style.left = p.x + '%';
       el.style.top = p.y + '%';
       dirty = true;
     });
-
     function stop() { start = null; }
     el.addEventListener('pointerup', stop);
     el.addEventListener('pointercancel', stop);
   }
 
-  /* ---------- Режим редактора ---------- */
   if (EDIT) {
     document.body.classList.add('edit');
     $('editbar').hidden = false;
 
-    stage.addEventListener('dblclick', function (e) {
-      if (e.target.closest('.point')) return;
+    frame.addEventListener('dblclick', function (e) {
+      if (e.target.closest('.point') || e.target.closest('.zoom-ctl')) return;
       var pos = toPercent(e);
       var p = { x: pos.x, y: pos.y, title: 'Новая точка', text: '', image: '' };
       POINTS.push(p);
@@ -188,8 +261,7 @@
     });
 
     $('f-delete').addEventListener('click', function () {
-      if (!current) return;
-      if (!confirm('Удалить эту точку?')) return;
+      if (!current || !confirm('Удалить эту точку?')) return;
       var i = POINTS.indexOf(current);
       if (i > -1) POINTS.splice(i, 1);
       dirty = true;
@@ -197,9 +269,8 @@
     });
 
     $('download').addEventListener('click', function () {
-      var out = JSON.stringify(POINTS, null, 2) + '\n';
       var link = document.createElement('a');
-      link.href = URL.createObjectURL(new Blob([out], { type: 'application/json' }));
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(POINTS, null, 2) + '\n'], { type: 'application/json' }));
       link.download = 'points.json';
       link.click();
       setTimeout(function () { URL.revokeObjectURL(link.href); }, 2000);
@@ -211,7 +282,9 @@
     });
   }
 
-  /* ---------- Загрузка точек ---------- */
+  /* ---------- Старт ---------- */
+  resetView();
+
   fetch('points.json?v=' + Date.now(), { cache: 'no-store' })
     .then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -225,7 +298,4 @@
       $('loaderr').hidden = false;
       console.error('points.json:', err);
     });
-
-  /* Карта открывается с левого края */
-  viewport.scrollLeft = 0;
 })();

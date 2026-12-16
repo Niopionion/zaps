@@ -36,36 +36,40 @@ body {
   background: #1d1d1f; color: #fff; font: inherit; cursor: pointer;
 }
 
-/* ====== Полоса карты ====== */
+/* ====== Рамка с картой ====== */
 .map-wrap { position: relative; }
 
-.map-viewport {
-  display: flex;
+.map-frame {
+  position: relative;
   height: var(--map-h);
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
+  overflow: hidden;
   cursor: grab;
   user-select: none;
   -webkit-user-select: none;
-  background: #ddd;
+  touch-action: none;
+  background: #d9dde0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08);
 }
-.map-viewport::-webkit-scrollbar { display: none; }
-.map-viewport.grabbing { cursor: grabbing; }
+.map-frame.grabbing { cursor: grabbing; }
 
-.map-stage { position: relative; flex: none; height: var(--map-h); }
+/* Карта двигается и масштабируется трансформацией, поэтому всегда внутри рамки */
+.map-stage {
+  position: absolute;
+  top: 0; left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
 .map-stage img {
   display: block;
-  height: var(--map-h);
-  width: auto;
+  width: 8000px;
+  height: 4300px;
   max-width: none;
   pointer-events: none;
 }
 
-/* Заглушка, пока нет images/map.jpg. Пропорции вашей карты 8000x4300. */
+/* Заглушка, пока нет images/map.jpg */
 .map-stage.no-map {
-  aspect-ratio: 8000 / 4300;
+  width: 8000px; height: 4300px;
   background: repeating-linear-gradient(45deg, #cfd8dc 0 40px, #b0bec5 40px 80px);
 }
 .map-stage.no-map img { display: none; }
@@ -77,24 +81,29 @@ body {
   border: 2px solid #fff; border-radius: 50%;
   background: #e02020;
   box-shadow: 0 1px 4px rgba(0, 0, 0, .55);
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -50%) scale(var(--inv, 1));
   cursor: pointer;
   transition: transform .15s, background .15s;
 }
 .point::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; }
-.point:hover, .point.active { background: #ff5a36; transform: translate(-50%, -50%) scale(1.4); }
+.point:hover, .point.active {
+  background: #ff5a36;
+  transform: translate(-50%, -50%) scale(calc(var(--inv, 1) * 1.4));
+}
 .edit .point { cursor: move; touch-action: none; }
 
-/* ====== Стрелки прокрутки ====== */
-.arrow {
-  position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
-  width: 44px; height: 44px; border: 0; border-radius: 50%;
-  background: rgba(255, 255, 255, .92);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, .28);
-  font-size: 28px; line-height: 1; cursor: pointer;
+/* ====== Кнопки масштаба ====== */
+.zoom-ctl {
+  position: absolute; left: 12px; bottom: 12px; z-index: 4;
+  display: grid; gap: 6px;
 }
-.arrow-left { left: 12px; }
-.arrow-right { right: 12px; }
+.zoom-ctl button {
+  width: 40px; height: 40px; border: 0; border-radius: 10px;
+  background: rgba(255, 255, 255, .94); color: #1d1d1f;
+  font-size: 22px; line-height: 1; cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .25);
+}
+.zoom-ctl button:hover { background: #fff; }
 
 /* ====== Блок с описанием ====== */
 .card {
@@ -147,7 +156,7 @@ body {
     position: fixed; top: auto; left: 0; right: 0; bottom: 0;
     width: auto; max-height: 72vh; border-radius: 14px 14px 0 0;
   }
-  .arrow { width: 38px; height: 38px; font-size: 24px; }
+  .zoom-ctl button { width: 36px; height: 36px; font-size: 20px; }
 }
 
 /* Широкий экран: карта выше */
@@ -160,24 +169,27 @@ body {
 
 <header class="site-header">
   <h1>Заводской район</h1>
-  <p>Новокузнецк. Тяните карту влево и вправо, нажмите на красную точку, чтобы узнать о месте.</p>
+  <p>Новокузнецк. Двигайте карту мышкой, приближайте колёсиком. Нажмите на красную точку, чтобы узнать о месте.</p>
 </header>
 
 <div id="editbar" class="editbar" hidden>
-  <span>Режим редактора: двойной клик по карте — новая точка. Точки можно перетаскивать, клик по точке открывает форму.</span>
+  <span>Режим редактора: двойной клик по карте — новая точка. Точки можно перетаскивать, клик по точке открывает форму. Перетаскивание карты — за пустое место.</span>
   <button id="download" type="button">Скачать обновлённый points.json</button>
 </div>
 
 <main class="map-wrap">
-  <div id="viewport" class="map-viewport">
+  <div id="frame" class="map-frame">
     <div id="stage" class="map-stage">
       <img id="map" src="images/map.jpg" alt="Изометрическая карта Заводского района Новокузнецка"
            draggable="false" decoding="async">
     </div>
-  </div>
 
-  <button id="left" class="arrow arrow-left" type="button" aria-label="Прокрутить влево">‹</button>
-  <button id="right" class="arrow arrow-right" type="button" aria-label="Прокрутить вправо">›</button>
+    <div class="zoom-ctl" role="group" aria-label="Масштаб карты">
+      <button id="zoom-in" type="button" aria-label="Приблизить">+</button>
+      <button id="zoom-out" type="button" aria-label="Отдалить">−</button>
+      <button id="zoom-reset" type="button" aria-label="Показать всю карту">⤢</button>
+    </div>
+  </div>
 
   <aside id="card" class="card" hidden>
     <button id="card-close" class="card-close" type="button" aria-label="Закрыть">×</button>
